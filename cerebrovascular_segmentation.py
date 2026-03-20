@@ -60,7 +60,7 @@ def free_gpu_memory():
 # ==============================================================================
 
 DEFAULT_ALGORITHM1_PARAMS = {
-    'denoise': True,
+    'denoise': False,
     'denoise_window_size': 1,
     'denoise_max_iterations': 0,
     'sigmas': [1,3],
@@ -69,9 +69,9 @@ DEFAULT_ALGORITHM1_PARAMS = {
     'tau': 0.5,
     'threshold': 0.3,
     'min_skeleton_area': 10,
-    'region_threshold_low': 0.5,
+    'region_threshold_low': 0.4,
     'region_threshold_high': 10,
-    'region_max_iterations': 200000,
+    'region_max_iterations': 1000000,
     'enhancement_method': 'improved',
     'verbose': True
 }

@@ -12,6 +12,7 @@ TOF-MRA（时间飞跃法磁共振血管造影）脑血管自动分割项目，�
 - **多尺度血管增强** - 支持Frangi方法和改进方法
 - **自动骨架提取** - 3D形态学细化算法
 - **区域生长分割** - 自动种子点检测
+- **骨架图结构转换** - 将血管骨架转换为带权图结构
 - **GPU加速支持** - 可选的CUDA加速（通过CuPy）
 - **质量评估指标** - BBC、CNR、SNR等图像质量指标
 - **血管形态学分析** - 血管直径、长度、分支数计算
@@ -21,6 +22,8 @@ TOF-MRA（时间飞跃法磁共振血管造影）脑血管自动分割项目，�
 ```
 automated_cerebrovascular_segmentation/
 ├── cerebrovascular_segmentation.py    # 核心算法模块
+├── skeleton_to_graph.py               # 骨架图结构转换模块
+├── pipeline.py                        # 完整处理流水线
 ├── example_usage.py                   # 基本使用示例
 ├── nrrd_segmentation_example.py       # NRRD文件处理示例
 ├── test.nrrd                          # 测试数据
@@ -53,27 +56,72 @@ pip install cupy-cuda12x
 
 ## 快速开始
 
-### 基本使用
+### 使用Pipeline处理NIfTI文件
+
+```bash
+# 处理单个文件
+python pipeline.py input.nii.gz output/
+
+# 处理整个文件夹
+python pipeline.py test_data test_output
+```
+
+### Python API使用
+
+```python
+from pipeline import run_pipeline
+
+# 处理单个文件或文件夹
+results = run_pipeline("input.nii.gz", "output/", verbose=True)
+
+# 获取处理结果
+result = results[0]
+print(f"Segmentation: {result['mask_path']}")
+print(f"Skeleton: {result['skeleton_path']}")
+print(f"Graph: {result['graph_path']}")
+print(f"Metrics: {result['metrics_path']}")
+```
+
+### 基本分割使用
 
 ```python
 from cerebrovascular_segmentation import algorithm1_cerebrovascular_segmentation
 
-# 加载MRA数据（3D numpy数组）
-# mra_data = ...
-
 # 运行脑血管分割
 result = algorithm1_cerebrovascular_segmentation(
     mra_data,
-    denoise=True,
-    sigmas=[1.0, 2.0],
-    tau=0.5,
-    threshold=0.3,
-    enhancement_method='improved',
-    verbose=True
+    params={
+        'denoise': False,
+        'sigmas': [1, 3],
+        'tau': 0.5,
+        'threshold': 0.3,
+        'enhancement_method': 'improved',
+        'verbose': True
+    }
 )
 
 # 获取分割结果
 vessel_segmentation = result['segmentation']
+skeleton = result['skeleton']
+```
+
+### 骨架图结构转换
+
+```python
+from skeleton_to_graph import skeleton_to_graph, compute_graph_statistics
+
+# 将骨架转换为图结构
+graph = skeleton_to_graph(skeleton, voxel_size=(0.5, 0.5, 0.5))
+
+# 获取节点和边
+nodes = graph['nodes']  # {坐标: 类型('endpoint'或'branch_point')}
+edges = graph['edges']  # [(node1, node2, weight, path), ...]
+
+# 计算图统计信息
+stats = compute_graph_statistics(skeleton, voxel_size=(0.5, 0.5, 0.5))
+print(f"Nodes: {stats['num_nodes']}")
+print(f"Edges: {stats['num_edges']}")
+print(f"Total length: {stats['total_edge_length']:.2f} mm")
 ```
 
 ### 完整流程
@@ -94,12 +142,6 @@ metrics = results['metrics']
 print(f"BBC: {metrics['bbc']:.4f}")
 print(f"CNR: {metrics['cnr']:.4f}")
 print(f"SNR: {metrics['snr']:.4f}")
-```
-
-### 从NRRD文件处理
-
-```bash
-python nrrd_segmentation_example.py --nrrd path/to/mra_data.nrrd --output ./output
 ```
 
 ## 算法流程
@@ -138,25 +180,46 @@ python nrrd_segmentation_example.py --nrrd path/to/mra_data.nrrd --output ./outp
        输出分割结果
 ```
 
+### 骨架图结构转换
+
+```
+输入3D血管骨架
+       ↓
+  识别节点（端点和分支点）
+       ↓
+    追踪边路径
+       ↓
+  计算边权重（物理长度）
+       ↓
+  输出图结构（节点+边+邻接表）
+```
+
 ## 参数说明
 
 ### Algorithm 1 主要参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `denoise` | True | 是否应用去噪 |
-| `denoise_window_size` | 10 | 去噪窗口大小 |
-| `sigmas` | [1, 5] | 多尺度增强的尺度参数 |
+| `denoise` | False | 是否应用去噪 |
+| `denoise_window_size` | 1 | 去噪窗口大小 |
+| `denoise_max_iterations` | 0 | 去噪最大迭代次数 |
+| `sigmas` | [1, 3] | 多尺度增强的尺度参数 |
 | `tau` | 0.5 | 改进增强函数的截止阈值 |
-| `threshold` | 0.5 | 二值化阈值 |
+| `threshold` | 0.3 | 二值化阈值 |
+| `min_skeleton_area` | 10 | 骨架区域最小面积 |
+| `region_threshold_low` | 0.4 | 区域生长下阈值倍数 |
+| `region_threshold_high` | 10 | 区域生长上阈值倍数 |
+| `region_max_iterations` | 1000000 | 区域生长最大迭代次数 |
 | `enhancement_method` | 'improved' | 增强方法 ('improved' 或 'frangi') |
+| `frangi_alpha` | 0.5 | Frangi参数alpha |
+| `frangi_k` | 500 | Frangi参数k |
 
 ### Algorithm 2 主要参数
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `brain_threshold_low` | 0.05 | 脑组织下阈值 |
-| `brain_threshold_high` | 0.95 | 脑组织上阈值 |
+| `brain_threshold_low` | 0.0 | 脑组织下阈值 |
+| `brain_threshold_high` | 1.0 | 脑组织上阈值 |
 
 ## GPU加速
 
@@ -172,17 +235,71 @@ result = algorithm1_cerebrovascular_segmentation(mra_data, use_gpu=True)
 # 强制使用CPU
 result = algorithm1_cerebrovascular_segmentation(mra_data, use_gpu=False)
 ```
-备注：8G的GPU内存对于NAFSM去噪预处理是足够的，但是对于Hessian矩阵增强是不够的，按需在代码中调整
+
+备注：8G的GPU内存对于NAFSM去噪预处理是足够的，但是对于Hessian矩阵增强是不够的，按需在代码中调整。
+
+## 输出文件
+
+Pipeline处理后会生成以下文件：
+
+| 文件 | 说明 |
+|------|------|
+| `*_segmentation_mask.nii.gz` | 血管分割掩膜 |
+| `*_skeleton.nii.gz` | 血管骨架 |
+| `*_graph.json` | 骨架图结构（JSON格式） |
+| `*_metrics.json` | 处理指标和统计信息 |
+| `pipeline_summary.json` | 批量处理汇总（处理文件夹时） |
+
 ## 输出指标
+
+### 图像质量指标
+
+| 指标 | 公式 | 说明 |
+|------|------|------|
+| BBC | (Mean_vessel - Mean_nonvessel) / Mean_nonvessel | 血管背景对比度 |
+| CNR | (Mean_vessel - Mean_nonvessel) / Std_noise | 对比噪声比 |
+| SNR | Mean_vessel / Std_noise | 信噪比 |
+
+### 血管形态学指标
 
 | 指标 | 说明 |
 |------|------|
-| BBC | 血管背景对比度 (Blood-Background Contrast) |
-| CNR | 对比噪声比 (Contrast-to-Noise Ratio) |
-| SNR | 信噪比 (Signal-to-Noise Ratio) |
+| Vessel Voxels | 血管体素数量 |
+| Skeleton Voxels | 骨架体素数量 |
 | Vessel Diameter | 血管平均直径 |
 | Vessel Length | 血管总长度 |
-| Branches Number | 血管分支数 |
+
+### 图结构指标
+
+| 指标 | 说明 |
+|------|------|
+| num_nodes | 节点总数 |
+| num_endpoints | 端点数量 |
+| num_branch_points | 分支点数量 |
+| num_edges | 边数量 |
+| total_edge_length | 边总长度 (mm) |
+| avg_edge_length | 平均边长度 (mm) |
+| avg_degree | 平均节点度 |
+
+## 图结构JSON格式
+
+```json
+{
+  "nodes": {
+    "num_nodes": 100,
+    "coordinates": [[z, y, x], ...],
+    "types": ["endpoint", "branch_point", ...]
+  },
+  "edges": {
+    "format": "COO",
+    "num_edges": 150,
+    "sparse_matrix": [
+      {"source": 0, "target": 1, "weight": 5.2},
+      ...
+    ]
+  }
+}
+```
 
 ## 参考文献
 
@@ -202,4 +319,3 @@ J. Liu, F. Chen, X. Wang, X. Zhang, K. Sun, R. Xue, et al., "A comparative analy
   doi={10.1016/j.compmedimag.2020.101830}
 }
 ```
-
