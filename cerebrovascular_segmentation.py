@@ -66,13 +66,15 @@ DEFAULT_ALGORITHM1_PARAMS = {
     'sigmas': [1,3],
     'frangi_alpha': 0.5,
     'frangi_k': 500,
-    'tau': 0.5,
-    'threshold': 0.3,
+    'tau': 0.6,
+    'threshold': 0.4,
     'min_skeleton_area': 10,
-    'region_threshold_low': 0.4,
+    'region_threshold_low': 0.5,
     'region_threshold_high': 10,
     'region_max_iterations': 1000000,
     'enhancement_method': 'improved',
+    'histogram_matching': True,
+    'reference_histogram_path': 'train_data_histogram.pkl',
     'verbose': True
 }
 
@@ -92,6 +94,73 @@ DEFAULT_FRANGI_PARAMS = {
 # ==============================================================================
 # Module 1: Preprocessing Functions (公式模块 - 可编辑)
 # ==============================================================================
+
+def load_reference_histogram(histogram_path):
+    """
+    加载参考直方图
+    
+    Parameters:
+    -----------
+    histogram_path : str
+        Path to the reference histogram pickle file
+        
+    Returns:
+    --------
+    histogram_data : dict
+        Dictionary containing 'histogram' and 'bin_edges'
+    """
+    import pickle
+    with open(histogram_path, 'rb') as f:
+        histogram_data = pickle.load(f)
+    return histogram_data
+
+
+def histogram_matching(source_image, reference_histogram, reference_bin_edges):
+    """
+    直方图匹配：将源图像的直方图匹配到参考直方图
+    
+    Parameters:
+    -----------
+    source_image : ndarray
+        Source image to be matched
+    reference_histogram : ndarray
+        Reference histogram (normalized)
+    reference_bin_edges : ndarray
+        Bin edges of the reference histogram
+        
+    Returns:
+    --------
+    matched_image : ndarray
+        Image with matched histogram
+    """
+    source_flat = source_image.flatten()
+    
+    source_min, source_max = source_flat.min(), source_flat.max()
+    source_normalized = (source_flat - source_min) / (source_max - source_min) * 255.0
+    
+    source_hist, source_bins = np.histogram(source_normalized, bins=256, range=(0, 256))
+    
+    source_cdf = np.cumsum(source_hist).astype(np.float64)
+    source_cdf = source_cdf / source_cdf[-1]
+    
+    ref_hist = reference_histogram.astype(np.float64)
+    ref_hist = ref_hist / ref_hist.sum()
+    ref_cdf = np.cumsum(ref_hist)
+    
+    mapping = np.zeros(256, dtype=np.float64)
+    ref_idx = 0
+    for src_idx in range(256):
+        while ref_idx < 255 and ref_cdf[ref_idx] < source_cdf[src_idx]:
+            ref_idx += 1
+        mapping[src_idx] = ref_idx
+    
+    matched_normalized = mapping[source_normalized.astype(np.int32)]
+    matched_flat = matched_normalized / 255.0 * (source_max - source_min) + source_min
+    
+    matched_image = matched_flat.reshape(source_image.shape).astype(np.float32)
+    
+    return matched_image
+
 
 def nafsm_filter(image, window_size=3, max_iterations=1, use_gpu=None):
     """
@@ -916,13 +985,14 @@ def algorithm1_cerebrovascular_segmentation(mra_image, params=None, use_gpu=None
     
     流程:
     1. 输入原始TOF-MRA图像
-    2. NAFSM去噪预处理
-    3. 多尺度Hessian矩阵血管增强
-    4. 阈值二值化
-    5. 骨架提取
-    6. 自动种子点检测
-    7. 区域生长分割
-    8. 输出分割结果
+    2. 直方图匹配（可选）
+    3. NAFSM去噪预处理
+    4. 多尺度Hessian矩阵血管增强
+    5. 阈值二值化
+    6. 骨架提取
+    7. 自动种子点检测
+    8. 区域生长分割
+    9. 输出分割结果
     
     Parameters:
     -----------
@@ -943,6 +1013,8 @@ def algorithm1_cerebrovascular_segmentation(mra_image, params=None, use_gpu=None
         - 'enhancement_method': str, 增强方法 ('improved' 或 'frangi') (默认: 'improved')
         - 'frangi_alpha': float, Frangi参数alpha (默认: 0.5)
         - 'frangi_c': float, Frangi参数c (默认: 500)
+        - 'histogram_matching': bool, 是否应用直方图匹配 (默认: True)
+        - 'reference_histogram_path': str, 参考直方图文件路径 (默认: 'train_data_histogram.pkl')
         - 'verbose': bool, 是否打印进度信息 (默认: True)
     use_gpu : bool, optional
         Force GPU usage. If None, auto-detect.
@@ -973,6 +1045,22 @@ def algorithm1_cerebrovascular_segmentation(mra_image, params=None, use_gpu=None
     if np.max(image) > 1:
         image = (image - np.min(image)) / (np.max(image) - np.min(image))
     image = image.astype(np.float32)
+    
+    if p.get('histogram_matching', False):
+        if p['verbose']:
+            print("Step 0: Histogram matching...")
+        ref_hist_path = p.get('reference_histogram_path', 'train_data_histogram.pkl')
+        try:
+            hist_data = load_reference_histogram(ref_hist_path)
+            ref_hist = hist_data['histogram']
+            ref_bins = hist_data['bin_edges']
+            image = histogram_matching(image, ref_hist, ref_bins)
+            if p['verbose']:
+                print(f"  Histogram matched to reference: {ref_hist_path}")
+        except Exception as e:
+            if p['verbose']:
+                print(f"  Warning: Failed to load reference histogram: {e}")
+                print("  Skipping histogram matching...")
     
     if p['verbose']:
         print("Step 1: Denoising with NAFSM filter...")
@@ -1042,13 +1130,13 @@ def algorithm1_cerebrovascular_segmentation(mra_image, params=None, use_gpu=None
 # Algorithm 2: Non-vascular Brain-tissue and Noise Regions Segmentation
 # ==============================================================================
 
-def algorithm2_non_vascular_segmentation(mra_image, vessel_segmentation, params=None):
+def algorithm2_non_vascular_segmentation(mra_image, vessel_segmentation, params=None, use_antspynet=True):
     """
     Algorithm 2: 非血管脑组织和噪声区域分割
     
     流程:
     1. 输入原始MRA图像和血管分割结果
-    2. 对原始图像进行阈值处理得到脑区域
+    2. 使用antspynet进行脑提取得到脑区域
     3. 从脑区域中减去血管区域得到非血管脑组织
     4. 非脑区域作为噪声区域
     
@@ -1063,6 +1151,8 @@ def algorithm2_non_vascular_segmentation(mra_image, vessel_segmentation, params=
         - 'brain_threshold_low': float, 脑组织下阈值 (默认: 0.05)
         - 'brain_threshold_high': float, 脑组织上阈值 (默认: 0.95)
         - 'verbose': bool, 是否打印进度信息 (默认: True)
+    use_antspynet : bool
+        是否使用antspynet进行脑提取 (默认: True)
         
     Returns:
     --------
@@ -1089,8 +1179,32 @@ def algorithm2_non_vascular_segmentation(mra_image, vessel_segmentation, params=
     if p['verbose']:
         print("Step 1: Identifying brain region...")
     
-    brain_mask = (image > p['brain_threshold_low']) & (image < p['brain_threshold_high'])
-    brain_mask = brain_mask.astype(np.uint8)
+    if use_antspynet:
+        try:
+            import ants
+            import antspynet
+            
+            if p['verbose']:
+                print("  Using antspynet brain extraction...")
+            
+            ants_image = ants.from_numpy(image.astype(np.float32))
+            brain_mask = antspynet.utilities.brain_extraction(ants_image, modality='mra')
+            brain_mask = brain_mask.numpy()
+            brain_mask = (brain_mask > 0.5).astype(np.uint8)
+            
+            image = image * brain_mask
+            
+            if p['verbose']:
+                print("  Brain extraction completed using antspynet")
+        except ImportError as e:
+            if p['verbose']:
+                print(f"  Warning: antspynet not available ({e})")
+                print("  Falling back to threshold-based brain extraction...")
+            brain_mask = (image > p['brain_threshold_low']) & (image < p['brain_threshold_high'])
+            brain_mask = brain_mask.astype(np.uint8)
+    else:
+        brain_mask = (image > p['brain_threshold_low']) & (image < p['brain_threshold_high'])
+        brain_mask = brain_mask.astype(np.uint8)
     
     if p['verbose']:
         print("Step 2: Extracting vessel region...")

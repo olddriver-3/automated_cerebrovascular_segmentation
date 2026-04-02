@@ -21,3 +21,4 @@ debug_script/test_vessel_segmentation.py
 *.nii.gz
 *.pyc
 debug_script/*
+test_*
